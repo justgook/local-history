@@ -219,6 +219,19 @@ func (c *Client) Diff(a, b *string) (string, error) {
 	return c.run(args...)
 }
 
+func (c *Client) ShowPatch(rev, filePath string) (string, error) {
+	cleanPath, err := normalizeRepoPath(filePath)
+	if err != nil {
+		return "", err
+	}
+
+	out, err := c.run("show", "--format=", rev, "--", cleanPath)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(out, "\n"), nil
+}
+
 func (c *Client) Restore(rev string) error {
 	_, err := c.run("restore", "--source", rev, ".")
 	return err

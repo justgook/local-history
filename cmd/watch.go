@@ -1,20 +1,22 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
-	"time"
 
-	"github.com/justgook/local-history/internal/debounce"
-	"github.com/justgook/local-history/internal/watcher"
+	"github.com/justgook/local-history/internal/tui"
+	"github.com/justgook/local-history/internal/watchsession"
 	"github.com/spf13/cobra"
 )
 
+var watchTUI bool
+
 func init() {
 	rootCmd.AddCommand(watchCmd)
+	watchCmd.Flags().BoolVar(&watchTUI, "tui", false, "run watch mode with terminal UI")
 }
 
 var watchCmd = &cobra.Command{
@@ -27,64 +29,49 @@ var watchCmd = &cobra.Command{
 			return err
 		}
 
-		watcherInstance, err := watcher.New(service.Git.RootDir, service.Ignore)
+		session, err := watchsession.NewWatcherSession(service.Git.RootDir, service.Ignore, service, currentConfig().Debounce)
 		if err != nil {
 			return err
 		}
-		defer watcherInstance.Close()
 
-		fmt.Fprintln(cmd.OutOrStdout(), "watching project...")
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
 
-		var runMu sync.Mutex
-		var stateMu sync.Mutex
-		pendingSignal := false
-		debouncer := debounce.New(currentConfig().Debounce, func() {
-			runMu.Lock()
-			defer runMu.Unlock()
+		if watchTUI {
+			return tui.RunWatch(ctx, session, service.Git)
+		}
 
-			stateMu.Lock()
-			pendingSignal = false
-			stateMu.Unlock()
-
-			result, err := service.SnapshotNow(time.Now())
-			if err != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "watch snapshot failed: %v\n", err)
-				return
-			}
-			if !result.Created {
-				fmt.Fprintln(cmd.OutOrStdout(), "no changes to snapshot")
-				return
-			}
-
-			fmt.Fprintf(cmd.OutOrStdout(), "snapshot created: %d files changed\n", result.ChangedFileCount)
-		})
-		defer debouncer.Stop()
-
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-		defer signal.Stop(sigCh)
+		runErr := make(chan error, 1)
+		go func() {
+			runErr <- session.Run(ctx)
+		}()
 
 		for {
 			select {
-			case event, ok := <-watcherInstance.Events():
+			case event, ok := <-session.Events():
 				if !ok {
-					return nil
+					select {
+					case err := <-runErr:
+						return err
+					default:
+						return nil
+					}
 				}
-				_ = event
-				stateMu.Lock()
-				if !pendingSignal {
+
+				switch event.Type {
+				case watchsession.EventWatching:
+					fmt.Fprintln(cmd.OutOrStdout(), "watching project...")
+				case watchsession.EventChangeDetected:
 					fmt.Fprintln(cmd.OutOrStdout(), "change detected")
-					pendingSignal = true
+				case watchsession.EventSnapshotCreated:
+					fmt.Fprintf(cmd.OutOrStdout(), "snapshot created: %d files changed\n", event.Result.ChangedFileCount)
+				case watchsession.EventSnapshotSkipped:
+					fmt.Fprintln(cmd.OutOrStdout(), "no changes to snapshot")
+				case watchsession.EventSnapshotFailed:
+					fmt.Fprintf(cmd.ErrOrStderr(), "watch snapshot failed: %v\n", event.Err)
 				}
-				stateMu.Unlock()
-				debouncer.Trigger()
-			case err, ok := <-watcherInstance.Errors():
-				if !ok {
-					return nil
-				}
+			case err := <-runErr:
 				return err
-			case <-sigCh:
-				return nil
 			}
 		}
 	},

@@ -2,7 +2,7 @@
 
 ## Current Step
 
-- Step 12 - Cross-platform review
+- Post-MVP implementation - TUI diff preview
 
 ## Status
 
@@ -65,6 +65,49 @@
 - Polish pass: full restore now removes later-added project files that are absent from the target snapshot, Git staging now uses `--pathspec-from-file` to avoid large argv growth, and watcher recursion now skips symlinked directories
 - Added tests covering restore cleanup of later-added files and watcher behavior around symlinked directories
 - Revalidated after polish with `go test ./...` and `go build ./...`
+- Added `ROADMAP.md` to track post-MVP work separately from the original MVP task list in `TASKS.md`
+- Documented the first planned post-MVP feature as a Bubble Tea/Bubbles watch-mode TUI with a spatial drill-in panel model
+- Recorded post-MVP decisions for TUI scope, diff rendering direction, relative timestamps, metadata planning, and delayed branching work in `DECISIONS.md`
+- Added `internal/watchsession` to extract watch orchestration away from `cmd/watch.go` and emit typed events for watching, change detection, snapshot lifecycle, and fatal watch errors
+- Rewired `history watch` to consume watch-session events while keeping the existing user-facing output unchanged
+- Added watch-session unit tests covering burst collapse, snapshot failure recovery, and fatal watcher error propagation
+- Validated the extraction with `go test ./...` and `go build ./...`
+- Added Bubble Tea, Bubbles, Lip Gloss, and a new `internal/tui` package for the first watch-mode terminal UI shell
+- Added `history watch --tui` and wired it to the shared watch session so the TUI shows live watch status while preserving plain watch mode as the default
+- Rendered the first three-panel shell with history, files, and preview placeholders plus footer help and live snapshot/watch status text
+- Added TUI unit tests covering event-to-status updates and quit-key behavior
+- Validated the TUI shell with `go test ./...` and `go build ./...`
+- Reworked the history panel to use `bubbles/list` with keyboard navigation and live commit loading from `internal/git`
+- Added relative timestamp rendering for snapshots, while checkpoints keep their human-readable message as the primary label
+- Refreshed TUI history automatically on startup and after new snapshot creation so the left panel now behaves like a live timeline
+- Updated placeholder panels to reflect the currently selected history entry while file and diff drill-in work is still pending
+- Added TUI tests for history loading and relative-time formatting
+- Validated the history panel with `go test ./...` and `go build ./...`
+- Added a real files panel driven by `internal/git.Client.Show`, with per-commit changed-file loading and caching inside the TUI
+- Added focus switching between history and files so `enter` drills right and `esc`/`left`/`h` returns to history
+- Auto-selected the first changed file for loaded commits and surfaced the selected file plus commit summary in the preview panel as Phase E preparation
+- Added TUI tests for commit-detail loading and file-panel focus behavior
+- Validated the file drill-in step with `go test ./...` and `go build ./...`
+- Fixed the TUI clock so snapshot relative times continue updating every second even without new history events
+- Fixed focus-aware navigation so up/down movement only affects the active panel instead of always moving the history list
+- Added TUI tests covering focused-panel navigation and live relative-time refresh
+- Added `internal/git.Client.ShowPatch` for file-scoped patch retrieval with the same repo-path validation used by restore operations
+- Wired the preview panel to load and cache the selected file diff, render colored unified-diff lines, and scroll via a Bubble Tea viewport when the preview panel has focus
+- Extended drill-in navigation so `enter` from the files panel focuses the preview panel and `esc`/`left`/`h` moves back out
+- Added Git tests for patch retrieval plus TUI tests for patch caching and diff styling
+- Validated the diff preview step with `go test ./...` and `go build ./...`
+- Reworked TUI sizing so the interface now adapts to the current terminal dimensions instead of assuming a roomy three-column layout
+- Added a stacked fallback layout for smaller terminals and unified width/height calculations for the history list, files list, and diff viewport
+- Added TUI tests covering both compact stacked layout behavior and wide horizontal layout fitting
+- Replaced the stacked fallback with a centered horizontal carousel so the focused panel takes most of the screen while neighboring panels remain partially visible
+- Added animated panel-offset transitions between history, files, and preview focus states using Bubble Tea ticks
+- Added ANSI-aware panel-strip cropping so sliding and peeking still work with colored borders and diff content
+- Refined carousel sizing to use preferred panel widths instead of always stretching the focused panel to the available width
+- Tightened narrow-terminal behavior so inter-panel gaps shrink to zero and neighbor borders remain visible even when space is constrained
+- Kept all panels at the same height during sliding to avoid vertical jumps while moving focus between panels
+- Added TUI visibility tests across multiple terminal widths to verify that the focused panel always stays fully inside the viewport, including its borders
+- Fixed carousel width calculations to use rendered panel widths including borders and padding, which keeps focused panels fully visible on screen across terminal sizes
+- Corrected the panel rendering math again by separating rendered border width from inner padding width, which fixes the right-panel over-scroll seen in narrower terminals
 
 ## Notes
 
@@ -82,3 +125,11 @@
 - Restore file paths now normalize both `/` and `\` separators before validation, which keeps CLI behavior consistent across platforms while still sending Git slash-style repo paths
 - Final acceptance checklist is effectively implemented; remaining work is packaging, polish, and optionally committing the completed changes
 - Polish fixes addressed exact full-restore behavior, large-project staging scalability, and watcher safety around symlinked directories
+- New feature work should now be tracked in `ROADMAP.md` and feature-specific task/design docs rather than extending the completed MVP checklist in `TASKS.md`
+- `internal/watchsession` is now the shared bridge between raw filesystem watching and future TUI/live watch consumers, which sets up the next step of adding a Bubble Tea shell
+- `history watch --tui` now opens a minimal alt-screen shell that is intentionally layout-first: it proves the watch/TUI integration before history and diff data are connected
+- `history watch --tui` now has a real left-hand history browser; the next step is turning the middle panel into the file list drill-in for the selected entry
+- `history watch --tui` now has a real middle drill-in panel for changed files; the next step is rendering file diffs in the preview panel
+- The TUI now keeps relative times live and respects panel focus during navigation, which makes the drill-in interaction stable enough for diff work next
+- `history watch --tui` now reaches the third drill-in panel with real file diffs; the next step is live-update polish and follow-latest behavior
+- The TUI now fits both narrow and wide terminals more gracefully, which makes the current browser usable before adding follow-latest polish
