@@ -108,6 +108,7 @@
 - Added TUI visibility tests across multiple terminal widths to verify that the focused panel always stays fully inside the viewport, including its borders
 - Fixed carousel width calculations to use rendered panel widths including borders and padding, which keeps focused panels fully visible on screen across terminal sizes
 - Corrected the panel rendering math again by separating rendered border width from inner padding width, which fixes the right-panel over-scroll seen in narrower terminals
+- Collapsed outer app padding on narrow terminals so the carousel can use the full screen width when space is tight, which removes the remaining right-edge drift on very small widths
 
 ## Notes
 

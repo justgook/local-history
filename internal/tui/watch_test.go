@@ -8,6 +8,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/list"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	gitclient "github.com/justgook/local-history/internal/git"
 	"github.com/justgook/local-history/internal/snapshot"
 	"github.com/justgook/local-history/internal/watchsession"
@@ -225,8 +226,8 @@ func TestCurrentLayoutKeepsCarouselOnSmallTerminal(t *testing.T) {
 	model.height = 18
 
 	l := model.currentLayout()
-	if l.windowWidth != 76 {
-		t.Fatalf("expected content width 76, got %d", l.windowWidth)
+	if l.windowWidth != 78 {
+		t.Fatalf("expected content width 78, got %d", l.windowWidth)
 	}
 	if l.historyTotal != preferredHistoryWidth || l.filesTotal != preferredFilesWidth {
 		t.Fatalf("expected preferred widths on compact terminal, got %+v", l)
@@ -315,6 +316,39 @@ func TestFocusedPanelAlwaysFullyVisibleAcrossWidths(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRenderedPreviewPanelEndsAtRightBorder(t *testing.T) {
+	model := newWatchModel(nil, nil)
+	model.width = 40
+	model.height = 20
+	model.focus = panePreview
+	model.resize()
+
+	l := model.currentLayout()
+	historyPanel := panelStyle.Width(l.historyWidth).Height(l.panelHeight).Render("H")
+	filesPanel := panelStyle.Width(l.filesWidth).Height(l.panelHeight).Render("F")
+	previewPanel := activePanelStyle.Width(l.previewWidth).Height(l.panelHeight).Render("P")
+	canvas := lipgloss.JoinHorizontal(lipgloss.Top, historyPanel, strings.Repeat(" ", l.gap), filesPanel, strings.Repeat(" ", l.gap), previewPanel)
+	view := cropRenderedBlock(canvas, model.offsetForFocus(l), l.windowWidth)
+	lines := strings.Split(view, "\n")
+	if len(lines) == 0 {
+		t.Fatal("expected rendered lines")
+	}
+	last := []rune(lines[0])
+	if len(last) == 0 {
+		t.Fatal("expected rendered content")
+	}
+	if last[len(last)-1] != '╮' {
+		t.Fatalf("expected preview top-right border at viewport edge, got %q in %q", string(last[len(last)-1]), lines[0])
+	}
+}
+
+func TestAppPaddingCollapsesOnNarrowTerminal(t *testing.T) {
+	x, y := appPadding(40)
+	if x != 0 || y != 0 {
+		t.Fatalf("expected zero app padding on narrow terminal, got x=%d y=%d", x, y)
 	}
 }
 

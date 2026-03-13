@@ -19,8 +19,6 @@ import (
 )
 
 var (
-	appStyle = lipgloss.NewStyle().Padding(1, 2)
-
 	panelStyle = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color("62")).
@@ -600,6 +598,7 @@ func (m watchModel) View() string {
 	}
 
 	l := m.currentLayout()
+	appStyle := appContainerStyle(m.width)
 
 	historyStyle := panelStyle
 	filesStyle := panelStyle
@@ -638,8 +637,9 @@ func (m *watchModel) resize() {
 }
 
 func (m watchModel) currentLayout() layout {
-	contentWidth := max(m.width-4, 16)
-	contentHeight := max(m.height-5, 8)
+	paddingX, paddingY := appPadding(m.width)
+	contentWidth := max(m.width-(paddingX*2), 16)
+	contentHeight := max(m.height-((paddingY*2)+3), 8)
 	gap := 0
 	switch {
 	case contentWidth >= 140:
@@ -946,6 +946,22 @@ func cropRenderedBlock(block string, left, width int) string {
 		cut = append(cut, lipgloss.NewStyle().Width(width).Render(segment))
 	}
 	return strings.Join(cut, "\n")
+}
+
+func appContainerStyle(width int) lipgloss.Style {
+	paddingX, paddingY := appPadding(width)
+	return lipgloss.NewStyle().Padding(paddingY, paddingX)
+}
+
+func appPadding(width int) (x, y int) {
+	switch {
+	case width < 50:
+		return 0, 0
+	case width < 90:
+		return 1, 1
+	default:
+		return 2, 1
+	}
 }
 
 func relativeTime(then, now time.Time) string {
