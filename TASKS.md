@@ -12,6 +12,7 @@ Work in small increments. After each step:
 2. run/build
 3. validate behavior
 4. note any deviations
+5. update `PROGRESS.md` and `DECISIONS.md` when progress or design choices change
 
 Do not jump ahead if the current step is not working.
 
@@ -21,7 +22,8 @@ Do not jump ahead if the current step is not working.
 
 - Create Go module
 - Add CLI entrypoint
-- Add command structure
+- Add Cobra/Viper-based command structure
+- Add config bootstrap with environment variable support
 - Add placeholders for:
   - init
   - watch
@@ -35,6 +37,7 @@ Do not jump ahead if the current step is not working.
 ### Validation
 - `go build ./...` succeeds
 - `history --help` shows commands
+- config bootstrap runs without requiring a config file
 
 ---
 

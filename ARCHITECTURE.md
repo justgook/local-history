@@ -40,8 +40,20 @@ Responsible for:
 - command dispatch
 - user-facing output
 - interactive confirmations
+- config file loading
+- environment variable overrides
+
+Recommended libraries:
+- `cobra` for command structure and help output
+- `viper` for config file and environment variable support
+
+Configuration should follow Twelve-Factor principles where practical:
+- allow environment variables for runtime settings
+- support config files without requiring them
+- keep command flags as the highest-precedence override
 
 Suggested command files:
+- `cmd/config.go`
 - `cmd/init.go`
 - `cmd/watch.go`
 - `cmd/snapshot.go`
@@ -50,6 +62,9 @@ Suggested command files:
 - `cmd/show.go`
 - `cmd/diff.go`
 - `cmd/restore.go`
+
+Suggested support packages:
+- `internal/config`
 
 ---
 
@@ -320,6 +335,18 @@ Lower risk.
 Requirements:
 - restore only selected file
 - preserve everything else
+
+---
+
+## Testing Priorities
+
+## Documentation Tracking
+
+Maintain lightweight project docs alongside code changes:
+- `PROGRESS.md` records what step is in progress, what was validated, and what remains
+- `DECISIONS.md` records implementation decisions that affect future work
+
+Update both documents whenever a step is completed or a significant implementation choice is made.
 
 ---
 

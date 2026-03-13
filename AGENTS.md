@@ -24,11 +24,13 @@ Always follow this workflow:
 
 1. Read the next task in `TASKS.md`
 2. Review relevant architecture section
-3. Implement minimal code required
-4. Compile project
-5. Validate behavior
-6. Run tests from `TEST_PLAN.md`
-7. Commit progress
+3. Review `DECISIONS.md` and `PROGRESS.md` for current context
+4. Implement minimal code required
+5. Compile project
+6. Validate behavior
+7. Run tests from `TEST_PLAN.md`
+8. Update `PROGRESS.md` and `DECISIONS.md` with status and notable choices
+9. Commit progress
 
 Do not skip steps.
 
