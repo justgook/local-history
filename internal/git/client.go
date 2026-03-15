@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -31,11 +32,17 @@ type StatusEntry struct {
 }
 
 type SnapshotDetails struct {
-	Hash         string
-	Timestamp    time.Time
-	Message      string
-	ChangedFiles []string
-	StatSummary  string
+	Hash           string
+	Timestamp      time.Time
+	Message        string
+	ChangedFiles   []string
+	ChangedEntries []ChangedEntry
+	StatSummary    string
+}
+
+type ChangedEntry struct {
+	Path   string
+	Status string
 }
 
 type Client struct {
@@ -168,7 +175,7 @@ func (c *Client) Log() ([]Commit, error) {
 }
 
 func (c *Client) Show(rev string) (SnapshotDetails, error) {
-	out, err := c.run("show", "--stat", "--name-only", "--format=%H%x1f%cI%x1f%s%x1f", rev)
+	out, err := c.run("show", "--stat", "--format=%H%x1f%cI%x1f%s%x1f", rev)
 	if err != nil {
 		return SnapshotDetails{}, err
 	}
@@ -185,7 +192,6 @@ func (c *Client) Show(rev string) (SnapshotDetails, error) {
 
 	body := strings.TrimSpace(parts[3])
 	lines := strings.Split(body, "\n")
-	files := make([]string, 0, len(lines))
 	statSummary := ""
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
@@ -194,18 +200,66 @@ func (c *Client) Show(rev string) (SnapshotDetails, error) {
 		}
 		if strings.Contains(line, "file changed") || strings.Contains(line, "files changed") {
 			statSummary = line
-			continue
 		}
-		files = append(files, line)
+	}
+
+	nameStatusOut, err := c.run("diff-tree", "--no-commit-id", "--name-status", "-r", rev)
+	if err != nil {
+		return SnapshotDetails{}, err
+	}
+	entries := parseChangedEntries(nameStatusOut)
+	files := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		files = append(files, entry.Path)
 	}
 
 	return SnapshotDetails{
-		Hash:         strings.TrimSpace(parts[0]),
-		Timestamp:    timestamp,
-		Message:      strings.TrimSpace(parts[2]),
-		ChangedFiles: files,
-		StatSummary:  statSummary,
+		Hash:           strings.TrimSpace(parts[0]),
+		Timestamp:      timestamp,
+		Message:        strings.TrimSpace(parts[2]),
+		ChangedFiles:   files,
+		ChangedEntries: entries,
+		StatSummary:    statSummary,
 	}, nil
+}
+
+func parseChangedEntries(out string) []ChangedEntry {
+	trimmed := strings.TrimSpace(out)
+	if trimmed == "" {
+		return nil
+	}
+
+	lines := strings.Split(trimmed, "\n")
+	entries := make([]ChangedEntry, 0, len(lines))
+	for _, line := range lines {
+		fields := strings.Split(line, "\t")
+		if len(fields) < 2 {
+			continue
+		}
+
+		status := strings.TrimSpace(fields[0])
+		path := strings.TrimSpace(fields[len(fields)-1])
+		if status == "" || path == "" || !isNameStatusCode(status) {
+			continue
+		}
+		entries = append(entries, ChangedEntry{Path: path, Status: status})
+	}
+	return entries
+}
+
+func isNameStatusCode(status string) bool {
+	for i, r := range status {
+		if i == 0 {
+			if r < 'A' || r > 'Z' {
+				return false
+			}
+			continue
+		}
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Client) Diff(a, b *string) (string, error) {
@@ -230,6 +284,34 @@ func (c *Client) ShowPatch(rev, filePath string) (string, error) {
 		return "", err
 	}
 	return strings.TrimRight(out, "\n"), nil
+}
+
+func (c *Client) ConvertSnapshotToCheckpoint(rev, message string) error {
+	trimmed := strings.TrimSpace(message)
+	if trimmed == "" {
+		return errors.New("checkpoint message must not be empty")
+	}
+
+	newMessage := "checkpoint: " + trimmed
+	script := fmt.Sprintf(`if [ "$GIT_COMMIT" = %s ]; then printf %%s %s; else cat; fi`, strconv.Quote(rev), strconv.Quote(newMessage))
+	_, err := c.runGitDirOnlyWithEnv([]string{
+		"FILTER_BRANCH_SQUELCH_WARNING=1",
+	}, "filter-branch", "-f", "--env-filter", `export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"`, "--msg-filter", script, "--", "--all")
+	if err != nil {
+		return err
+	}
+
+	refs, err := c.runGitDirOnly("for-each-ref", "--format=%(refname)", "refs/original/")
+	if err == nil {
+		for _, ref := range strings.Split(strings.TrimSpace(refs), "\n") {
+			ref = strings.TrimSpace(ref)
+			if ref == "" {
+				continue
+			}
+			_, _ = c.runGitDirOnly("update-ref", "-d", ref)
+		}
+	}
+	return nil
 }
 
 func (c *Client) Restore(rev string) error {
@@ -282,8 +364,16 @@ func (c *Client) run(args ...string) (string, error) {
 	return c.runWithInput(nil, nil, args...)
 }
 
+func (c *Client) runGitDirOnly(args ...string) (string, error) {
+	return c.runGitDirOnlyWithInput(nil, nil, args...)
+}
+
 func (c *Client) runWithEnv(extraEnv []string, args ...string) (string, error) {
 	return c.runWithInput(nil, extraEnv, args...)
+}
+
+func (c *Client) runGitDirOnlyWithEnv(extraEnv []string, args ...string) (string, error) {
+	return c.runGitDirOnlyWithInput(nil, extraEnv, args...)
 }
 
 func (c *Client) runWithInput(stdin io.Reader, extraEnv []string, args ...string) (string, error) {
@@ -295,6 +385,39 @@ func (c *Client) runWithInput(stdin io.Reader, extraEnv []string, args ...string
 	}
 
 	gitArgs := append([]string{"--git-dir=" + c.HistoryDir, "--work-tree=."}, args...)
+	cmd := exec.Command("git", gitArgs...)
+	cmd.Dir = c.RootDir
+	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Stdin = stdin
+
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return stdout.String(), fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
+	}
+
+	return stdout.String(), nil
+}
+
+func (c *Client) runGitDirOnlyWithInput(stdin io.Reader, extraEnv []string, args ...string) (string, error) {
+	if c.RootDir == "" {
+		return "", errors.New("git root directory is required")
+	}
+	if c.HistoryDir == "" {
+		return "", errors.New("history directory is required")
+	}
+
+	gitArgs := append([]string{"--git-dir=" + c.HistoryDir}, args...)
 	cmd := exec.Command("git", gitArgs...)
 	cmd.Dir = c.RootDir
 	cmd.Env = append(os.Environ(), extraEnv...)

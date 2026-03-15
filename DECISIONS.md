@@ -215,6 +215,24 @@
 - Guarantee that the focused panel is always fully visible on screen; scrolling should begin only when the total stable panel widths exceed the available width
 - Validate panel visibility with width-spanning tests so every focus state keeps the full bordered panel inside the viewport across narrow and wide terminal sizes
 
+### TUI follow-latest behavior
+
+- Start the TUI with follow-latest enabled so watch mode behaves like a live timeline by default
+- Let users toggle follow-latest with a dedicated keybinding instead of forcing auto-jumps while they browse older history
+- When follow-latest is disabled, preserve the selected commit and selected file across live history reloads whenever those items still exist
+
+### TUI list presentation polish
+
+- Render history and file rows as single-line entries to keep the panels denser and visually steadier during navigation
+- Truncate long rows to the available panel width with an ellipsis instead of wrapping to a second line
+- Keep file status meaning in color only for now: add, modify, delete, and rename use distinct colors without adding extra status text to the row
+
+### TUI checkpoint conversion
+
+- Allow converting a selected snapshot into a checkpoint directly from the history panel through a modal text input flow
+- Use Enter to confirm and Esc to cancel the modal so the interaction stays keyboard-first and lightweight inside the TUI
+- Rewrite the local-history commit message to `checkpoint: <message>` so the converted entry becomes a real checkpoint in `.history/`, not just a visual label
+
 ## Notes
 
 - Record notable implementation choices here as the project evolves

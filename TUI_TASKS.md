@@ -19,7 +19,8 @@ This work starts as a read-only browser with live updates. Branching, tagging, a
 - Phase C completed: the left panel now loads and navigates real history entries with relative timestamps
 - Phase D completed: entering a history entry now reveals changed files in the middle panel with separate focus and cached commit details
 - Phase E completed: the preview panel now renders and scrolls the selected file diff with in-process color styling
-- Next phase: Phase F - Live updates and follow mode
+- Phase F completed: live refresh keeps pinned browsing stable and follow-latest keeps the newest snapshot selected by default
+- Next phase: metadata and presentation polish
 
 ---
 

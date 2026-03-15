@@ -9,18 +9,20 @@ import (
 	"github.com/charmbracelet/bubbles/list"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	gitclient "github.com/justgook/local-history/internal/git"
 	"github.com/justgook/local-history/internal/snapshot"
 	"github.com/justgook/local-history/internal/watchsession"
 )
 
 type fakeLoader struct {
-	commits  []gitclient.Commit
-	details  map[string]gitclient.SnapshotDetails
-	patches  map[string]string
-	logErr   error
-	showErr  error
-	patchErr error
+	commits    []gitclient.Commit
+	details    map[string]gitclient.SnapshotDetails
+	patches    map[string]string
+	logErr     error
+	showErr    error
+	patchErr   error
+	convertErr error
 }
 
 func (f fakeLoader) Log() ([]gitclient.Commit, error) {
@@ -39,6 +41,10 @@ func (f fakeLoader) ShowPatch(rev, path string) (string, error) {
 		return "", f.patchErr
 	}
 	return f.patches[patchCacheKey(rev, path)], nil
+}
+
+func (f fakeLoader) ConvertSnapshotToCheckpoint(rev, message string) error {
+	return f.convertErr
 }
 
 func TestWatchModelAppliesSnapshotCreatedEvent(t *testing.T) {
@@ -92,8 +98,11 @@ func TestWatchModelLoadsHistoryItems(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected history item, got %T", model.history.Items()[0])
 	}
-	if item.title != "20s ago" {
-		t.Fatalf("expected relative snapshot title, got %q", item.title)
+	if item.label != "snapshot 2026-03-13 11:59" {
+		t.Fatalf("expected history label, got %q", item.label)
+	}
+	if item.relative != "20s ago" {
+		t.Fatalf("expected relative time, got %q", item.relative)
 	}
 	if model.selected == nil || model.selected.shortHash != "abcdef1" {
 		t.Fatalf("expected first item selected, got %+v", model.selected)
@@ -105,10 +114,11 @@ func TestWatchModelLoadsFilesForSelectedCommit(t *testing.T) {
 	loader := fakeLoader{
 		details: map[string]gitclient.SnapshotDetails{
 			"abcdef123456": {
-				Hash:         "abcdef123456",
-				Message:      "snapshot: 2026-03-13T11:59:40Z",
-				ChangedFiles: []string{"a.txt", "b.txt"},
-				StatSummary:  "2 files changed, 5 insertions(+)",
+				Hash:           "abcdef123456",
+				Message:        "snapshot: 2026-03-13T11:59:40Z",
+				ChangedFiles:   []string{"a.txt", "b.txt"},
+				ChangedEntries: []gitclient.ChangedEntry{{Path: "a.txt", Status: "M"}, {Path: "b.txt", Status: "A"}},
+				StatSummary:    "2 files changed, 5 insertions(+)",
 			},
 		},
 		patches: map[string]string{
@@ -133,7 +143,7 @@ func TestWatchModelLoadsFilesForSelectedCommit(t *testing.T) {
 	if got := len(model.files.Items()); got != 2 {
 		t.Fatalf("expected 2 file items, got %d", got)
 	}
-	if model.selectedFile == nil || model.selectedFile.path != "a.txt" {
+	if model.selectedFile == nil || model.selectedFile.path != "a.txt" || model.selectedFile.status != "M" {
 		t.Fatalf("expected first file selected, got %+v", model.selectedFile)
 	}
 	if model.detailsCache["abcdef123456"].StatSummary == "" {
@@ -156,7 +166,7 @@ func TestWatchModelLoadsFilesForSelectedCommit(t *testing.T) {
 func TestWatchModelEnterMovesFocusToFiles(t *testing.T) {
 	model := newWatchModel(nil, nil)
 	model.selected = &historyItem{shortHash: "abcdef1", kind: "snapshot"}
-	model.files.SetItems([]list.Item{newFileItem("a.txt")})
+	model.files.SetItems([]list.Item{newFileItem("a.txt", "M")})
 
 	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	next := updated.(watchModel)
@@ -168,6 +178,44 @@ func TestWatchModelEnterMovesFocusToFiles(t *testing.T) {
 	}
 }
 
+func TestFollowLatestDefaultsEnabled(t *testing.T) {
+	model := newWatchModel(nil, nil)
+	if !model.followLatest {
+		t.Fatal("expected follow latest enabled by default")
+	}
+}
+
+func TestCheckpointModalOpensForSnapshot(t *testing.T) {
+	model := newWatchModel(nil, nil)
+	model.focus = paneHistory
+	model.selected = &historyItem{commit: gitclient.Commit{Hash: "abc"}, kind: "snapshot"}
+
+	updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	next := updated.(watchModel)
+	if !next.checkpointModal {
+		t.Fatal("expected checkpoint modal to open")
+	}
+	if next.checkpointRev != "abc" {
+		t.Fatalf("expected checkpoint rev abc, got %q", next.checkpointRev)
+	}
+	if cmd == nil {
+		t.Fatal("expected blink cmd")
+	}
+}
+
+func TestCheckpointModalEscapeCancels(t *testing.T) {
+	model := newWatchModel(nil, nil)
+	model.checkpointModal = true
+	model.checkpointRev = "abc"
+	model.checkpointInput.Focus()
+
+	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	next := updated.(watchModel)
+	if next.checkpointModal {
+		t.Fatal("expected checkpoint modal to close")
+	}
+}
+
 func TestWatchModelDownKeyFollowsFocusedPanel(t *testing.T) {
 	now := time.Date(2026, 3, 13, 12, 0, 0, 0, time.UTC)
 	model := newWatchModel(nil, nil)
@@ -176,7 +224,7 @@ func TestWatchModelDownKeyFollowsFocusedPanel(t *testing.T) {
 		{Hash: "first000", Timestamp: now.Add(-20 * time.Second), Message: "snapshot: 2026-03-13T11:59:40Z"},
 		{Hash: "second00", Timestamp: now.Add(-10 * time.Second), Message: "snapshot: 2026-03-13T11:59:50Z"},
 	}, nil)
-	model.files.SetItems([]list.Item{newFileItem("a.txt"), newFileItem("b.txt")})
+	model.files.SetItems([]list.Item{newFileItem("a.txt", "M"), newFileItem("b.txt", "A")})
 	model.focus = paneFiles
 	model.files.Select(0)
 	model.history.Select(0)
@@ -205,8 +253,76 @@ func TestWatchModelRefreshRelativeTimes(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected history item, got %T", model.history.Items()[0])
 	}
-	if item.title != "25s ago" {
-		t.Fatalf("expected refreshed relative time, got %q", item.title)
+	if item.relative != "25s ago" {
+		t.Fatalf("expected refreshed relative time, got %q", item.relative)
+	}
+}
+
+func TestApplyHistoryPreservesSelectionWhenFollowLatestDisabled(t *testing.T) {
+	now := time.Date(2026, 3, 13, 12, 0, 0, 0, time.UTC)
+	model := newWatchModel(nil, nil)
+	model.now = func() time.Time { return now }
+	model.followLatest = false
+	model.applyHistory([]gitclient.Commit{
+		{Hash: "newest", Timestamp: now.Add(-10 * time.Second), Message: "snapshot: 2026-03-13T11:59:50Z"},
+		{Hash: "older", Timestamp: now.Add(-20 * time.Second), Message: "snapshot: 2026-03-13T11:59:40Z"},
+	}, nil)
+	model.history.Select(1)
+	model.updateSelectionDetail()
+
+	model.applyHistory([]gitclient.Commit{
+		{Hash: "brandnew", Timestamp: now, Message: "snapshot: 2026-03-13T12:00:00Z"},
+		{Hash: "newest", Timestamp: now.Add(-10 * time.Second), Message: "snapshot: 2026-03-13T11:59:50Z"},
+		{Hash: "older", Timestamp: now.Add(-20 * time.Second), Message: "snapshot: 2026-03-13T11:59:40Z"},
+	}, nil)
+
+	if model.selected == nil || model.selected.commit.Hash != "older" {
+		t.Fatalf("expected older commit to stay selected, got %+v", model.selected)
+	}
+	if model.history.Index() != 2 {
+		t.Fatalf("expected preserved history index 2, got %d", model.history.Index())
+	}
+}
+
+func TestApplyHistoryFollowsLatestWhenEnabled(t *testing.T) {
+	now := time.Date(2026, 3, 13, 12, 0, 0, 0, time.UTC)
+	model := newWatchModel(nil, nil)
+	model.now = func() time.Time { return now }
+	model.followLatest = true
+	model.applyHistory([]gitclient.Commit{
+		{Hash: "newest", Timestamp: now.Add(-10 * time.Second), Message: "snapshot: 2026-03-13T11:59:50Z"},
+		{Hash: "older", Timestamp: now.Add(-20 * time.Second), Message: "snapshot: 2026-03-13T11:59:40Z"},
+	}, nil)
+	model.history.Select(1)
+	model.updateSelectionDetail()
+
+	model.applyHistory([]gitclient.Commit{
+		{Hash: "brandnew", Timestamp: now, Message: "snapshot: 2026-03-13T12:00:00Z"},
+		{Hash: "newest", Timestamp: now.Add(-10 * time.Second), Message: "snapshot: 2026-03-13T11:59:50Z"},
+		{Hash: "older", Timestamp: now.Add(-20 * time.Second), Message: "snapshot: 2026-03-13T11:59:40Z"},
+	}, nil)
+
+	if model.selected == nil || model.selected.commit.Hash != "brandnew" {
+		t.Fatalf("expected newest commit selected, got %+v", model.selected)
+	}
+	if model.history.Index() != 0 {
+		t.Fatalf("expected newest history index 0, got %d", model.history.Index())
+	}
+}
+
+func TestApplyDetailsPreservesSelectedFileOnRefresh(t *testing.T) {
+	now := time.Date(2026, 3, 13, 12, 0, 0, 0, time.UTC)
+	model := newWatchModel(nil, nil)
+	model.now = func() time.Time { return now }
+	model.selected = &historyItem{commit: gitclient.Commit{Hash: "abc"}, shortHash: "abc", kind: "snapshot"}
+	model.preservedFilePath = "b.txt"
+
+	cmd := model.applyDetails(detailsLoadedMsg{rev: "abc", details: gitclient.SnapshotDetails{ChangedEntries: []gitclient.ChangedEntry{{Path: "a.txt", Status: "M"}, {Path: "b.txt", Status: "A"}}}})
+	if cmd == nil {
+		// acceptable, no patch loader in nil-loader case
+	}
+	if model.selectedFile == nil || model.selectedFile.path != "b.txt" {
+		t.Fatalf("expected preserved file selection, got %+v", model.selectedFile)
 	}
 }
 
@@ -217,6 +333,55 @@ func TestStylePatchHighlightsDiffLines(t *testing.T) {
 	}
 	if !strings.Contains(styled, "+line") {
 		t.Fatalf("expected added line in styled output, got %q", styled)
+	}
+}
+
+func TestRenderHistoryRowTruncatesToSingleLine(t *testing.T) {
+	item := historyItem{kind: "checkpoint", label: "checkpoint this is a very long message", relative: "12m ago"}
+	rendered := renderHistoryRow(item, false, 20)
+	if ansi.StringWidth(rendered) > 20 {
+		t.Fatalf("expected truncated width <= 20, got %d for %q", ansi.StringWidth(rendered), rendered)
+	}
+	if !strings.Contains(rendered, ".. 12m ago") {
+		t.Fatalf("expected preserved relative time with short ellipsis, got %q", rendered)
+	}
+}
+
+func TestFileStyleForStatus(t *testing.T) {
+	if fileColorForStatus("A") != "78" {
+		t.Fatalf("expected add color 78, got %s", fileColorForStatus("A"))
+	}
+	if fileColorForStatus("D") != "203" {
+		t.Fatalf("expected delete color 203, got %s", fileColorForStatus("D"))
+	}
+}
+
+func TestHistoryProgressLineShowsPositionAndTotal(t *testing.T) {
+	model := newWatchModel(nil, nil)
+	model.history.SetItems([]list.Item{
+		historyItem{label: "one"},
+		historyItem{label: "two"},
+		historyItem{label: "three"},
+	})
+	model.history.Select(1)
+
+	line := model.historyProgressLine()
+	if !strings.Contains(line, "2:3") {
+		t.Fatalf("expected position summary in progress line, got %q", line)
+	}
+	if !strings.Contains(line, "█") {
+		t.Fatalf("expected scrollbar thumb in progress line, got %q", line)
+	}
+}
+
+func TestHistoryScrollbarMovesAcrossTrack(t *testing.T) {
+	first := historyScrollbar(1, 10, 8)
+	last := historyScrollbar(10, 10, 8)
+	if !strings.HasPrefix(first, "█") {
+		t.Fatalf("expected first thumb at start, got %q", first)
+	}
+	if !strings.HasSuffix(last, "█") {
+		t.Fatalf("expected last thumb at end, got %q", last)
 	}
 }
 

@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/help"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/list"
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -24,24 +26,27 @@ var (
 			BorderForeground(lipgloss.Color("62")).
 			Padding(0, 1)
 
-	activePanelStyle = panelStyle.Copy().BorderForeground(lipgloss.Color("86"))
-	titleStyle       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("229"))
-	mutedStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("246"))
-	statusStyle      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230"))
-	errorStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
-	footerStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("250"))
-	metaStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("109"))
-	accentStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("117"))
-	diffAddStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("78"))
-	diffRemoveStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
-	diffHunkStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("117")).Bold(true)
-	diffMetaStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
+	activePanelStyle       = panelStyle.Copy().BorderForeground(lipgloss.Color("86"))
+	titleStyle             = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("229"))
+	mutedStyle             = lipgloss.NewStyle().Foreground(lipgloss.Color("246"))
+	statusStyle            = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230"))
+	errorStyle             = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+	footerStyle            = lipgloss.NewStyle().Foreground(lipgloss.Color("250"))
+	metaStyle              = lipgloss.NewStyle().Foreground(lipgloss.Color("109"))
+	accentStyle            = lipgloss.NewStyle().Foreground(lipgloss.Color("117"))
+	historySnapshotStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("250"))
+	historyCheckpointStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("111"))
+	diffAddStyle           = lipgloss.NewStyle().Foreground(lipgloss.Color("78"))
+	diffRemoveStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+	diffHunkStyle          = lipgloss.NewStyle().Foreground(lipgloss.Color("117")).Bold(true)
+	diffMetaStyle          = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
 )
 
 type historyLoader interface {
 	Log() ([]gitclient.Commit, error)
 	Show(rev string) (gitclient.SnapshotDetails, error)
 	ShowPatch(rev, filePath string) (string, error)
+	ConvertSnapshotToCheckpoint(rev, message string) error
 }
 
 type pane string
@@ -72,35 +77,42 @@ type patchLoadedMsg struct {
 	err   error
 }
 
+type convertCheckpointMsg struct {
+	rev     string
+	message string
+	err     error
+}
+
 type clockTickMsg time.Time
 type animationTickMsg struct{}
 type sessionClosedMsg struct{}
 
 type watchKeyMap struct {
-	Quit  key.Binding
-	Up    key.Binding
-	Down  key.Binding
-	Top   key.Binding
-	End   key.Binding
-	Enter key.Binding
-	Back  key.Binding
+	Quit       key.Binding
+	Up         key.Binding
+	Down       key.Binding
+	Top        key.Binding
+	End        key.Binding
+	Enter      key.Binding
+	Back       key.Binding
+	Follow     key.Binding
+	Checkpoint key.Binding
 }
 
 func (k watchKeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Up, k.Down, k.Enter, k.Back, k.Quit}
+	return []key.Binding{k.Up, k.Down, k.Enter, k.Checkpoint, k.Follow, k.Quit}
 }
 
 func (k watchKeyMap) FullHelp() [][]key.Binding {
-	return [][]key.Binding{{k.Up, k.Down, k.Top, k.End, k.Enter, k.Back, k.Quit}}
+	return [][]key.Binding{{k.Up, k.Down, k.Top, k.End, k.Enter, k.Back, k.Checkpoint, k.Follow, k.Quit}}
 }
 
 type historyItem struct {
-	commit      gitclient.Commit
-	relative    string
-	kind        string
-	shortHash   string
-	title       string
-	description string
+	commit    gitclient.Commit
+	relative  string
+	kind      string
+	shortHash string
+	label     string
 }
 
 func newHistoryItem(commit gitclient.Commit, now time.Time) historyItem {
@@ -114,31 +126,44 @@ func newHistoryItem(commit gitclient.Commit, now time.Time) historyItem {
 	}
 
 	return historyItem{
-		commit:      commit,
-		relative:    relativeTime(commit.Timestamp, now),
-		kind:        kind,
-		shortHash:   shortHash(commit.Hash),
-		title:       title,
-		description: fmt.Sprintf("%s %s", kind, commit.Timestamp.UTC().Format("2006-01-02 15:04:05Z")),
+		commit:    commit,
+		relative:  relativeTime(commit.Timestamp, now),
+		kind:      kind,
+		shortHash: shortHash(commit.Hash),
+		label:     formatHistoryLabel(kind, title, commit.Timestamp),
 	}
 }
 
-func (i historyItem) Title() string       { return i.title }
-func (i historyItem) Description() string { return i.description }
+func (i historyItem) Title() string       { return i.label }
+func (i historyItem) Description() string { return "" }
 func (i historyItem) FilterValue() string { return i.commit.Hash + " " + i.commit.Message }
 
 type fileItem struct {
-	path        string
-	description string
+	path   string
+	status string
 }
 
-func newFileItem(path string) fileItem {
-	return fileItem{path: path, description: "changed file"}
+func newFileItem(path, status string) fileItem {
+	return fileItem{path: path, status: status}
 }
 
 func (i fileItem) Title() string       { return i.path }
-func (i fileItem) Description() string { return i.description }
+func (i fileItem) Description() string { return "" }
 func (i fileItem) FilterValue() string { return i.path }
+
+type compactDelegate struct {
+	render func(item list.Item, selected bool, width int) string
+}
+
+func (d compactDelegate) Height() int                         { return 1 }
+func (d compactDelegate) Spacing() int                        { return 0 }
+func (d compactDelegate) Update(tea.Msg, *list.Model) tea.Cmd { return nil }
+func (d compactDelegate) Render(w io.Writer, m list.Model, index int, item list.Item) {
+	width := m.Width()
+	selected := index == m.Index()
+	line := d.render(item, selected, width)
+	_, _ = fmt.Fprint(w, line)
+}
 
 type layout struct {
 	windowWidth  int
@@ -163,32 +188,39 @@ const (
 )
 
 type watchModel struct {
-	width          int
-	height         int
-	status         string
-	lastError      string
-	lastDetail     string
-	historyErr     string
-	filesErr       string
-	patchErr       string
-	loadingFiles   bool
-	loadingPatch   bool
-	help           help.Model
-	keys           watchKeyMap
-	events         <-chan watchsession.Event
-	history        list.Model
-	files          list.Model
-	preview        viewport.Model
-	historyLoader  historyLoader
-	now            func() time.Time
-	focus          pane
-	selected       *historyItem
-	selectedFile   *fileItem
-	detailsCache   map[string]gitclient.SnapshotDetails
-	patchCache     map[string]string
-	historyCommits []gitclient.Commit
-	currentOffset  int
-	targetOffset   int
+	width                  int
+	height                 int
+	status                 string
+	lastError              string
+	lastDetail             string
+	historyErr             string
+	filesErr               string
+	patchErr               string
+	loadingFiles           bool
+	loadingPatch           bool
+	help                   help.Model
+	keys                   watchKeyMap
+	events                 <-chan watchsession.Event
+	history                list.Model
+	files                  list.Model
+	preview                viewport.Model
+	historyLoader          historyLoader
+	now                    func() time.Time
+	focus                  pane
+	selected               *historyItem
+	selectedFile           *fileItem
+	detailsCache           map[string]gitclient.SnapshotDetails
+	patchCache             map[string]string
+	historyCommits         []gitclient.Commit
+	currentOffset          int
+	targetOffset           int
+	followLatest           bool
+	preservedFilePath      string
+	preservedCommitMessage string
+	preservedCommitTime    time.Time
+	checkpointInput        textinput.Model
+	checkpointModal        bool
+	checkpointRev          string
 }
 
 func RunWatch(ctx context.Context, session *watchsession.Session, loader historyLoader) error {
@@ -214,20 +246,22 @@ func RunWatch(ctx context.Context, session *watchsession.Session, loader history
 
 func newWatchModel(events <-chan watchsession.Event, loader historyLoader) watchModel {
 	keys := watchKeyMap{
-		Quit:  key.NewBinding(key.WithKeys("q", "ctrl+c"), key.WithHelp("q", "quit")),
-		Up:    key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("up/k", "move")),
-		Down:  key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("down/j", "move")),
-		Top:   key.NewBinding(key.WithKeys("g", "home"), key.WithHelp("g", "top")),
-		End:   key.NewBinding(key.WithKeys("G", "end"), key.WithHelp("G", "bottom")),
-		Enter: key.NewBinding(key.WithKeys("enter", "l", "right"), key.WithHelp("enter", "deeper")),
-		Back:  key.NewBinding(key.WithKeys("h", "left", "esc"), key.WithHelp("esc", "back")),
+		Quit:       key.NewBinding(key.WithKeys("q", "ctrl+c"), key.WithHelp("q", "quit")),
+		Up:         key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("up/k", "move")),
+		Down:       key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("down/j", "move")),
+		Top:        key.NewBinding(key.WithKeys("g", "home"), key.WithHelp("g", "top")),
+		End:        key.NewBinding(key.WithKeys("G", "end"), key.WithHelp("G", "bottom")),
+		Enter:      key.NewBinding(key.WithKeys("enter", "l", "right"), key.WithHelp("enter", "deeper")),
+		Back:       key.NewBinding(key.WithKeys("h", "left", "esc"), key.WithHelp("esc", "back")),
+		Follow:     key.NewBinding(key.WithKeys("f"), key.WithHelp("f", "follow latest")),
+		Checkpoint: key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "checkpoint")),
 	}
 
 	h := help.New()
 	h.ShowAll = false
 
-	historyList := list.New([]list.Item{}, list.NewDefaultDelegate(), 0, 0)
-	historyList.Title = "History"
+	historyList := list.New([]list.Item{}, compactDelegate{render: renderHistoryRow}, 0, 0)
+	historyList.Title = ""
 	historyList.SetShowHelp(false)
 	historyList.SetFilteringEnabled(false)
 	historyList.SetShowStatusBar(false)
@@ -235,8 +269,8 @@ func newWatchModel(events <-chan watchsession.Event, loader historyLoader) watch
 	historyList.Styles.Title = titleStyle
 	historyList.Styles.NoItems = mutedStyle
 
-	filesList := list.New([]list.Item{}, list.NewDefaultDelegate(), 0, 0)
-	filesList.Title = "Files"
+	filesList := list.New([]list.Item{}, compactDelegate{render: renderFileRow}, 0, 0)
+	filesList.Title = ""
 	filesList.SetShowHelp(false)
 	filesList.SetFilteringEnabled(false)
 	filesList.SetShowStatusBar(false)
@@ -246,21 +280,27 @@ func newWatchModel(events <-chan watchsession.Event, loader historyLoader) watch
 
 	previewViewport := viewport.New(0, 0)
 	previewViewport.SetContent(mutedStyle.Render("Select a file to preview its diff."))
+	checkpointInput := textinput.New()
+	checkpointInput.Placeholder = "checkpoint name"
+	checkpointInput.CharLimit = 120
+	checkpointInput.Width = 32
 
 	return watchModel{
-		status:        "starting watch UI...",
-		lastDetail:    "Waiting for watch session and history data.",
-		help:          h,
-		keys:          keys,
-		events:        events,
-		history:       historyList,
-		files:         filesList,
-		preview:       previewViewport,
-		historyLoader: loader,
-		now:           time.Now,
-		focus:         paneHistory,
-		detailsCache:  map[string]gitclient.SnapshotDetails{},
-		patchCache:    map[string]string{},
+		status:          "starting watch UI...",
+		lastDetail:      "Waiting for watch session and history data.",
+		help:            h,
+		keys:            keys,
+		events:          events,
+		history:         historyList,
+		files:           filesList,
+		preview:         previewViewport,
+		historyLoader:   loader,
+		now:             time.Now,
+		focus:           paneHistory,
+		detailsCache:    map[string]gitclient.SnapshotDetails{},
+		patchCache:      map[string]string{},
+		followLatest:    true,
+		checkpointInput: checkpointInput,
 	}
 }
 
@@ -270,6 +310,9 @@ func (m watchModel) Init() tea.Cmd {
 
 func (m watchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
+	if m.checkpointModal {
+		return m.updateCheckpointModal(msg)
+	}
 
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -281,6 +324,20 @@ func (m watchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch {
 		case key.Matches(msg, m.keys.Quit):
 			return m, tea.Quit
+		case key.Matches(msg, m.keys.Follow):
+			m.followLatest = !m.followLatest
+			if m.followLatest {
+				m.lastDetail = "Follow-latest enabled. New snapshots will keep the newest history entry selected."
+				cmds = append(cmds, loadHistoryCmd(m.historyLoader))
+			} else {
+				m.lastDetail = "Follow-latest disabled. Browsing stays pinned to your current selection."
+			}
+			return m, tea.Batch(cmds...)
+		case key.Matches(msg, m.keys.Checkpoint):
+			if m.focus == paneHistory && m.selected != nil && m.selected.kind == "snapshot" {
+				m.openCheckpointModal()
+				return m, textinput.Blink
+			}
 		case key.Matches(msg, m.keys.Enter):
 			switch m.focus {
 			case paneHistory:
@@ -331,6 +388,8 @@ func (m watchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case patchLoadedMsg:
 		m.applyPatch(msg)
+	case convertCheckpointMsg:
+		cmds = append(cmds, m.applyCheckpointConversion(msg)...)
 	case clockTickMsg:
 		m.refreshRelativeTimes(time.Time(msg))
 		cmds = append(cmds, tickClockCmd())
@@ -347,9 +406,48 @@ func (m watchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
+func (m watchModel) updateCheckpointModal(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyMsg:
+		switch msg.Type {
+		case tea.KeyEsc:
+			m.closeCheckpointModal()
+			return m, nil
+		case tea.KeyEnter:
+			value := strings.TrimSpace(m.checkpointInput.Value())
+			if value == "" || m.checkpointRev == "" {
+				return m, nil
+			}
+			m.checkpointModal = false
+			m.lastDetail = "Converting snapshot to checkpoint..."
+			return m, convertCheckpointCmd(m.historyLoader, m.checkpointRev, value)
+		}
+	}
+
+	var cmd tea.Cmd
+	m.checkpointInput, cmd = m.checkpointInput.Update(msg)
+	return m, cmd
+}
+
+func (m *watchModel) openCheckpointModal() {
+	if m.selected == nil {
+		return
+	}
+	m.checkpointModal = true
+	m.checkpointRev = m.selected.commit.Hash
+	m.checkpointInput.SetValue("")
+	m.checkpointInput.Focus()
+}
+
+func (m *watchModel) closeCheckpointModal() {
+	m.checkpointModal = false
+	m.checkpointRev = ""
+	m.checkpointInput.Blur()
+}
+
 func (m *watchModel) updateFocusedPanels(msg tea.Msg) []tea.Cmd {
 	var cmds []tea.Cmd
-	_, isKeyMsg := msg.(tea.KeyMsg)
+	keyMsg, isKeyMsg := msg.(tea.KeyMsg)
 
 	if !isKeyMsg || m.focus == paneHistory {
 		previousHash := m.selectedHash()
@@ -359,6 +457,9 @@ func (m *watchModel) updateFocusedPanels(msg tea.Msg) []tea.Cmd {
 			cmds = append(cmds, historyCmd)
 		}
 		if m.selectedHash() != previousHash {
+			if isKeyMsg && isHistoryNavigationKey(keyMsg) {
+				m.followLatest = false
+			}
 			cmds = append(cmds, m.updateSelectionDetail()...)
 		}
 	}
@@ -396,6 +497,10 @@ func (m *watchModel) applyHistory(commits []gitclient.Commit, err error) []tea.C
 	}
 
 	previousHash := m.selectedHash()
+	if m.followLatest {
+		previousHash = ""
+	}
+	preservedFilePath := m.selectedFilePath()
 	items := make([]list.Item, 0, len(commits))
 	for _, commit := range commits {
 		items = append(items, newHistoryItem(commit, m.now()))
@@ -420,8 +525,21 @@ func (m *watchModel) applyHistory(commits []gitclient.Commit, err error) []tea.C
 				break
 			}
 		}
+	} else if m.preservedCommitMessage != "" {
+		for i, item := range items {
+			candidate := item.(historyItem)
+			if candidate.commit.Message == m.preservedCommitMessage && (m.preservedCommitTime.IsZero() || candidate.commit.Timestamp.Equal(m.preservedCommitTime)) {
+				index = i
+				break
+			}
+		}
+	} else if m.followLatest {
+		index = 0
 	}
+	m.preservedCommitMessage = ""
+	m.preservedCommitTime = time.Time{}
 	m.history.Select(index)
+	m.preservedFilePath = preservedFilePath
 	cmds := m.updateSelectionDetail()
 	cmds = append(cmds, m.startAnimation()...)
 	return cmds
@@ -444,17 +562,29 @@ func (m *watchModel) applyDetails(msg detailsLoadedMsg) tea.Cmd {
 	m.filesErr = ""
 	m.detailsCache[msg.rev] = msg.details
 
-	items := make([]list.Item, 0, len(msg.details.ChangedFiles))
-	for _, path := range msg.details.ChangedFiles {
-		items = append(items, newFileItem(path))
+	items := make([]list.Item, 0, len(msg.details.ChangedEntries))
+	selectedIndex := 0
+	for _, entry := range msg.details.ChangedEntries {
+		items = append(items, newFileItem(entry.Path, entry.Status))
 	}
 	m.files.SetItems(items)
 	if len(items) == 0 {
 		m.selectedFile = nil
+		m.preservedFilePath = ""
 		m.preview.SetContent(mutedStyle.Render("No diff to preview for this history item."))
 		return nil
 	}
-	m.files.Select(0)
+	if m.preservedFilePath != "" {
+		for i, item := range items {
+			candidate := item.(fileItem)
+			if candidate.path == m.preservedFilePath {
+				selectedIndex = i
+				break
+			}
+		}
+	}
+	m.files.Select(selectedIndex)
+	m.preservedFilePath = ""
 	cmd := m.updateSelectedFile()
 	if m.historyErr == "" && msg.details.StatSummary != "" {
 		m.lastDetail = fmt.Sprintf("Selected %s with %s.", m.selected.shortHash, msg.details.StatSummary)
@@ -539,6 +669,25 @@ func (m *watchModel) applyEvent(event watchsession.Event) {
 	}
 }
 
+func (m *watchModel) applyCheckpointConversion(msg convertCheckpointMsg) []tea.Cmd {
+	if msg.err != nil {
+		m.lastError = fmt.Sprintf("checkpoint conversion failed: %v", msg.err)
+		m.lastDetail = "Snapshot stayed unchanged."
+		m.closeCheckpointModal()
+		return nil
+	}
+	m.followLatest = false
+	m.lastError = ""
+	m.lastDetail = "Snapshot converted to checkpoint. Reloading history..."
+	m.preservedCommitMessage = "checkpoint: " + strings.TrimSpace(msg.message)
+	m.preservedCommitTime = time.Time{}
+	if m.selected != nil && m.selected.commit.Hash == msg.rev {
+		m.preservedCommitTime = m.selected.commit.Timestamp
+	}
+	m.closeCheckpointModal()
+	return []tea.Cmd{loadHistoryCmd(m.historyLoader)}
+}
+
 func (m *watchModel) updateSelectionDetail() []tea.Cmd {
 	item, ok := m.history.SelectedItem().(historyItem)
 	if !ok {
@@ -620,8 +769,11 @@ func (m watchModel) View() string {
 	canvas := lipgloss.JoinHorizontal(lipgloss.Top, historyPanel, spacer, filesPanel, spacer, previewPanel)
 	panels := cropRenderedBlock(canvas, m.currentOffset, l.windowWidth)
 	footer := footerStyle.Render(m.help.View(m.keys))
-
-	return appStyle.Render(lipgloss.JoinVertical(lipgloss.Left, panels, "", footer))
+	view := appStyle.Render(lipgloss.JoinVertical(lipgloss.Left, panels, "", footer))
+	if m.checkpointModal {
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.renderCheckpointModal())
+	}
+	return view
 }
 
 func (m *watchModel) resize() {
@@ -743,40 +895,74 @@ func (m *watchModel) stepAnimation() bool {
 
 func (m watchModel) renderHistoryPanel() string {
 	parts := []string{titleStyle.Render("History")}
-	if m.historyErr != "" {
-		parts = append(parts, "", errorStyle.Render("history load failed: "+m.historyErr))
+	if progress := m.historyProgressLine(); progress != "" {
+		parts = append(parts, metaStyle.Render(progress))
 	}
 	parts = append(parts, "")
+	if m.historyErr != "" {
+		parts = append(parts, errorStyle.Render("history load failed: "+m.historyErr))
+	}
 	parts = append(parts, m.history.View())
 	return strings.Join(parts, "\n")
 }
 
+func (m watchModel) historyProgressLine() string {
+	total := len(m.history.Items())
+	if total == 0 {
+		return ""
+	}
+	current := m.history.Index() + 1
+	return fmt.Sprintf("%d:%d %s", current, total, historyScrollbar(current, total, 8))
+}
+
+func historyScrollbar(current, total, width int) string {
+	if total <= 0 || width <= 0 {
+		return ""
+	}
+	if total == 1 {
+		return strings.Repeat("█", width)
+	}
+	track := make([]rune, width)
+	for i := range track {
+		track[i] = '░'
+	}
+	position := int(float64(current-1) / float64(total-1) * float64(width-1))
+	track[position] = '█'
+	return string(track)
+}
+
 func (m watchModel) renderFilesPanel() string {
 	lines := []string{titleStyle.Render("Files")}
+	lines = append(lines, "")
 	if m.selected == nil {
-		lines = append(lines, "", "Select a history entry on the left.", mutedStyle.Render("Entering a history item reveals its changed files here."))
+		lines = append(lines, "Select a history entry on the left.", mutedStyle.Render("Entering a history item reveals its changed files here."))
 		return strings.Join(lines, "\n")
 	}
 
-	lines = append(lines, "", fmt.Sprintf("%s %s", strings.Title(m.selected.kind), m.selected.shortHash), metaStyle.Render(m.selected.relative))
+	lines = append(lines, fmt.Sprintf("%s %s %s", strings.Title(m.selected.kind), m.selected.shortHash, m.selected.relative))
 	if m.loadingFiles {
-		lines = append(lines, "", mutedStyle.Render("Loading changed files..."))
+		lines = append(lines, mutedStyle.Render("Loading changed files..."))
 		return strings.Join(lines, "\n")
 	}
 	if m.filesErr != "" {
-		lines = append(lines, "", errorStyle.Render("file list failed: "+m.filesErr))
+		lines = append(lines, errorStyle.Render("file list failed: "+m.filesErr))
 		return strings.Join(lines, "\n")
 	}
 	if len(m.files.Items()) == 0 {
-		lines = append(lines, "", mutedStyle.Render("No changed files for this history item."))
+		lines = append(lines, mutedStyle.Render("No changed files for this history item."))
 		return strings.Join(lines, "\n")
 	}
-	lines = append(lines, "", m.files.View())
+	lines = append(lines, m.files.View())
 	return strings.Join(lines, "\n")
 }
 
 func (m watchModel) renderPreviewPanel() string {
 	lines := []string{titleStyle.Render("Preview"), "", statusStyle.Render(m.status), ""}
+	if m.followLatest {
+		lines = append(lines, metaStyle.Render("mode: follow latest"))
+	} else {
+		lines = append(lines, metaStyle.Render("mode: pinned selection"))
+	}
 	if m.selected != nil {
 		lines = append(lines, metaStyle.Render(fmt.Sprintf("selected: %s %s", m.selected.kind, m.selected.shortHash)))
 	}
@@ -796,6 +982,92 @@ func (m watchModel) renderPreviewPanel() string {
 	}
 	lines = append(lines, "", m.preview.View())
 	return strings.Join(lines, "\n")
+}
+
+func (m watchModel) renderCheckpointModal() string {
+	body := []string{
+		titleStyle.Render("Convert To Checkpoint"),
+		"",
+		m.checkpointInput.View(),
+		"",
+		mutedStyle.Render("[Enter] OK   [Esc] Cancel"),
+	}
+	return activePanelStyle.Width(42).Render(strings.Join(body, "\n"))
+}
+
+func formatHistoryLabel(kind, title string, when time.Time) string {
+	abs := when.UTC().Format("2006-01-02 15:04")
+	if kind == "checkpoint" {
+		return fmt.Sprintf("checkpoint %s", title)
+	}
+	return fmt.Sprintf("snapshot %s", abs)
+}
+
+func renderHistoryRow(item list.Item, selected bool, width int) string {
+	history, ok := item.(historyItem)
+	if !ok {
+		return ""
+	}
+	content := truncateHistoryLabel(history.label, history.relative, max(width-2, 1))
+	style := historySnapshotStyle
+	if history.kind == "checkpoint" {
+		style = historyCheckpointStyle
+	}
+	if selected {
+		style = style.Copy().Bold(true)
+	}
+	return style.Render(content)
+}
+
+func truncateHistoryLabel(label, relative string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if relative == "" {
+		return ansi.Truncate(label, width, "..")
+	}
+	relWidth := ansi.StringWidth(relative)
+	if relWidth >= width {
+		return ansi.Truncate(relative, width, "..")
+	}
+	if ansi.StringWidth(label)+1+relWidth <= width {
+		return label + " " + relative
+	}
+	labelWidth := width - relWidth - 1
+	if labelWidth <= 0 {
+		return ansi.Truncate(relative, width, "..")
+	}
+	return ansi.Truncate(label, labelWidth, "..") + " " + relative
+}
+
+func renderFileRow(item list.Item, selected bool, width int) string {
+	file, ok := item.(fileItem)
+	if !ok {
+		return ""
+	}
+	content := ansi.Truncate(file.path, max(width-2, 1), "...")
+	style := fileStyleForStatus(file.status)
+	if selected {
+		style = style.Copy().Bold(true)
+	}
+	return style.Render(content)
+}
+
+func fileStyleForStatus(status string) lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(fileColorForStatus(status)))
+}
+
+func fileColorForStatus(status string) string {
+	switch {
+	case strings.HasPrefix(status, "A"):
+		return "78"
+	case strings.HasPrefix(status, "D"):
+		return "203"
+	case strings.HasPrefix(status, "R"):
+		return "117"
+	default:
+		return "221"
+	}
 }
 
 func (m watchModel) selectedHash() string {
@@ -844,12 +1116,26 @@ func loadPatchCmd(loader historyLoader, rev, path string) tea.Cmd {
 	}
 }
 
+func convertCheckpointCmd(loader historyLoader, rev, message string) tea.Cmd {
+	return func() tea.Msg {
+		if loader == nil || strings.TrimSpace(rev) == "" {
+			return convertCheckpointMsg{rev: rev, message: message, err: errors.New("history loader unavailable")}
+		}
+		err := loader.ConvertSnapshotToCheckpoint(rev, message)
+		return convertCheckpointMsg{rev: rev, message: message, err: err}
+	}
+}
+
 func tickClockCmd() tea.Cmd {
 	return tea.Tick(time.Second, func(t time.Time) tea.Msg { return clockTickMsg(t) })
 }
 
 func animatePanelsCmd() tea.Cmd {
 	return tea.Tick(24*time.Millisecond, func(time.Time) tea.Msg { return animationTickMsg{} })
+}
+
+func isHistoryNavigationKey(msg tea.KeyMsg) bool {
+	return msg.Type == tea.KeyUp || msg.Type == tea.KeyDown || msg.Type == tea.KeyRunes || msg.Type == tea.KeyHome || msg.Type == tea.KeyEnd
 }
 
 func waitForWatchEvent(events <-chan watchsession.Event) tea.Cmd {

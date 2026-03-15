@@ -2,7 +2,7 @@
 
 ## Current Step
 
-- Post-MVP implementation - TUI diff preview
+- Post-MVP implementation - TUI live updates and follow mode
 
 ## Status
 
@@ -109,6 +109,17 @@
 - Fixed carousel width calculations to use rendered panel widths including borders and padding, which keeps focused panels fully visible on screen across terminal sizes
 - Corrected the panel rendering math again by separating rendered border width from inner padding width, which fixes the right-panel over-scroll seen in narrower terminals
 - Collapsed outer app padding on narrow terminals so the carousel can use the full screen width when space is tight, which removes the remaining right-edge drift on very small widths
+- Added follow-latest state to the TUI, enabled by default, with a keybinding to toggle between auto-follow and pinned browsing
+- Preserved selected commit and file context across history refreshes while follow-latest is disabled, so browsing older entries no longer jumps on new snapshots
+- Kept newest-entry selection behavior when follow-latest is enabled so live watch mode still behaves like an always-current timeline by default
+- Added TUI tests for follow-latest defaults, pinned selection preservation, newest-entry auto-follow, and file selection preservation across refreshes
+- Switched history and file lists to compact single-line rows with truncation, reducing visual jump and fitting more context into each panel
+- Added per-file change status parsing in `internal/git.Show` so TUI file rows can use add/modify/delete/rename color coding without showing verbose status text
+- Added tests for changed-entry parsing, single-line truncation, and file status color mapping
+- Added TUI checkpoint conversion flow so a selected snapshot can be turned into a `checkpoint:` entry through a modal input with Enter submit and Esc cancel
+- Added Git history rewrite support for snapshot-to-checkpoint conversion and tests covering both commit rewriting and modal interaction
+- Fixed checkpoint conversion to run against `.history/` without attaching the live work tree, which avoids `You have unstaged changes` failures during history rewrites
+- Preserved commit timestamps during checkpoint conversion rewrites so `time ago` stays stable after converting a snapshot into a checkpoint
 
 ## Notes
 

@@ -16,7 +16,7 @@ func TestRestoreFileHandlesNestedSlashPath(t *testing.T) {
 		t.Fatalf("mkdir nested dir: %v", err)
 	}
 	writeGitTestFile(t, nested, "one\n")
-	if err := client.AddAll(); err != nil {
+	if err := client.AddPathspecs("dir/child.txt"); err != nil {
 		t.Fatalf("add all: %v", err)
 	}
 	if err := client.CommitSnapshot(time.Now()); err != nil {
@@ -51,7 +51,7 @@ func TestShowPatchReturnsFileDiff(t *testing.T) {
 
 	file := filepath.Join(root, "note.txt")
 	writeGitTestFile(t, file, "one\n")
-	if err := client.AddAll(); err != nil {
+	if err := client.AddPathspecs("note.txt"); err != nil {
 		t.Fatalf("add all: %v", err)
 	}
 	if err := client.CommitSnapshot(time.Now()); err != nil {
@@ -59,7 +59,7 @@ func TestShowPatchReturnsFileDiff(t *testing.T) {
 	}
 
 	writeGitTestFile(t, file, "one\ntwo\n")
-	if err := client.AddAll(); err != nil {
+	if err := client.AddPathspecs("note.txt"); err != nil {
 		t.Fatalf("add all second: %v", err)
 	}
 	if err := client.CommitSnapshot(time.Now()); err != nil {
@@ -87,6 +87,71 @@ func TestShowPatchRejectsOutsideRepoPath(t *testing.T) {
 	_, err := client.ShowPatch("HEAD", "../outside.txt")
 	if err == nil {
 		t.Fatal("expected show patch to reject outside path")
+	}
+}
+
+func TestShowIncludesChangedEntries(t *testing.T) {
+	client, root := newTestClient(t)
+
+	file := filepath.Join(root, "note.txt")
+	writeGitTestFile(t, file, "one\n")
+	if err := client.AddPathspecs("note.txt"); err != nil {
+		t.Fatalf("add all: %v", err)
+	}
+	if err := client.CommitSnapshot(time.Now()); err != nil {
+		t.Fatalf("commit snapshot: %v", err)
+	}
+
+	writeGitTestFile(t, file, "one\ntwo\n")
+	if err := client.AddPathspecs("note.txt"); err != nil {
+		t.Fatalf("add all second: %v", err)
+	}
+	if err := client.CommitSnapshot(time.Now()); err != nil {
+		t.Fatalf("commit second snapshot: %v", err)
+	}
+
+	details, err := client.Show("HEAD")
+	if err != nil {
+		t.Fatalf("show details: %v", err)
+	}
+	if len(details.ChangedEntries) != 1 {
+		t.Fatalf("expected 1 changed entry, got %d", len(details.ChangedEntries))
+	}
+	if details.ChangedEntries[0].Path != "note.txt" || details.ChangedEntries[0].Status != "M" {
+		t.Fatalf("unexpected changed entry: %+v", details.ChangedEntries[0])
+	}
+}
+
+func TestConvertSnapshotToCheckpoint(t *testing.T) {
+	client, root := newTestClient(t)
+	file := filepath.Join(root, "note.txt")
+	writeGitTestFile(t, file, "one\n")
+	if err := client.AddPathspecs("note.txt"); err != nil {
+		t.Fatalf("add file: %v", err)
+	}
+	if err := client.CommitSnapshot(time.Date(2026, 3, 13, 12, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatalf("commit snapshot: %v", err)
+	}
+	commits, err := client.Log()
+	if err != nil {
+		t.Fatalf("log before convert: %v", err)
+	}
+	if len(commits) != 1 {
+		t.Fatalf("expected 1 commit, got %d", len(commits))
+	}
+	originalTimestamp := commits[0].Timestamp
+	if err := client.ConvertSnapshotToCheckpoint(commits[0].Hash, "before refactor"); err != nil {
+		t.Fatalf("convert snapshot: %v", err)
+	}
+	commits, err = client.Log()
+	if err != nil {
+		t.Fatalf("log after convert: %v", err)
+	}
+	if commits[0].Message != "checkpoint: before refactor" {
+		t.Fatalf("expected checkpoint message, got %q", commits[0].Message)
+	}
+	if !commits[0].Timestamp.Equal(originalTimestamp) {
+		t.Fatalf("expected timestamp preserved as %s, got %s", originalTimestamp, commits[0].Timestamp)
 	}
 }
 
